@@ -211,3 +211,104 @@
     )
   )
 )
+
+;; DYNAMIC AUCTION SYSTEM
+
+;; Initialize time-bound auction with reserve pricing
+(define-public (create-auction
+    (name (string-ascii 100))
+    (description (string-ascii 500))
+    (min-price uint)
+    (duration uint)
+  )
+  (let (
+      (brand (unwrap! (map-get? Brands tx-sender) (err err-not-brand-owner)))
+      (product-id (+ (var-get product-counter) u1))
+      (end-block (+ stacks-block-height duration))
+      (name-length (len name))
+      (description-length (len description))
+    )
+    (if (>= name-length min-name-length)
+      (if (>= description-length min-description-length)
+        (if (and (>= duration u10) (> min-price u0))
+          (begin
+            (var-set product-counter product-id)
+            (map-set Products product-id {
+              brand: tx-sender,
+              name: name,
+              description: description,
+              price: min-price,
+              available: true,
+              created-at: stacks-block-height,
+              is-auction: true,
+            })
+            (ok (map-set Auctions product-id {
+              end-block: end-block,
+              min-price: min-price,
+              highest-bid: u0,
+              highest-bidder: none,
+              is-active: true,
+            }))
+          )
+          (if (< duration u10)
+            (err err-invalid-duration)
+            (err err-invalid-price)
+          )
+        )
+        (err err-empty-description)
+      )
+      (err err-empty-name)
+    )
+  )
+)
+
+;; Submit competitive bid with automatic refund mechanism
+(define-public (place-bid
+    (product-id uint)
+    (bid-amount uint)
+  )
+  (let (
+      (product (unwrap! (map-get? Products product-id) (err err-listing-not-found)))
+      (auction (unwrap! (map-get? Auctions product-id) (err err-no-active-auction)))
+    )
+    (if (and
+        (get is-active auction)
+        (<= stacks-block-height (get end-block auction))
+        (>= bid-amount (get min-price auction))
+        (> bid-amount (get highest-bid auction))
+        (>= (stx-get-balance tx-sender) bid-amount)
+      )
+      (let (
+          (return-result (match (get highest-bidder auction)
+            prev-bidder (stx-transfer? (get highest-bid auction) contract-owner prev-bidder)
+            (ok true)
+          ))
+          (bid-result (stx-transfer? bid-amount tx-sender contract-owner))
+        )
+        (if (and (is-ok return-result) (is-ok bid-result))
+          (ok (map-set Auctions product-id
+            (merge auction {
+              highest-bid: bid-amount,
+              highest-bidder: (some tx-sender),
+            })
+          ))
+          (err err-transfer-failed)
+        )
+      )
+      ;; Comprehensive error handling
+      (if (not (get is-active auction))
+        (err err-auction-ended)
+        (if (> stacks-block-height (get end-block auction))
+          (err err-auction-ended)
+          (if (< bid-amount (get min-price auction))
+            (err err-bid-too-low)
+            (if (<= bid-amount (get highest-bid auction))
+              (err err-bid-too-low)
+              (err err-insufficient-funds)
+            )
+          )
+        )
+      )
+    )
+  )
+)
